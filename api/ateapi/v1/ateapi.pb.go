@@ -3971,7 +3971,16 @@ func (x *ImageVolumeSource) GetReference() string {
 // DurableDirVolumeSource is a durable directory on rootfs that persists
 // across resumes and participates in snapshots.
 type DurableDirVolumeSource struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// size_bytes is the most data the directory holds. A write past it fails
+	// with ENOSPC. 0 means an even share of the template's memory limit across
+	// its durable_dir volumes. The durable_dir volumes together may hold no more
+	// than the memory limit. Only gVisor applies it, since its directory is a
+	// tmpfs in the sandbox's memory.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	SizeBytes     int64 `protobuf:"varint,1,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4004,6 +4013,13 @@ func (x *DurableDirVolumeSource) ProtoReflect() protoreflect.Message {
 // Deprecated: Use DurableDirVolumeSource.ProtoReflect.Descriptor instead.
 func (*DurableDirVolumeSource) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *DurableDirVolumeSource) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
 }
 
 // ExternalVolumeTemplate provisions an external volume per actor; the volume
@@ -10230,8 +10246,10 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x14ExternalVolumeSource\x12G\n" +
 	"\btemplate\x18\x01 \x01(\v2+.substrate.ateapi.v1.ExternalVolumeTemplateR\btemplate\"1\n" +
 	"\x11ImageVolumeSource\x12\x1c\n" +
-	"\treference\x18\x01 \x01(\tR\treference\"\x18\n" +
-	"\x16DurableDirVolumeSource\"m\n" +
+	"\treference\x18\x01 \x01(\tR\treference\"7\n" +
+	"\x16DurableDirVolumeSource\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes\"m\n" +
 	"\x16ExternalVolumeTemplate\x12%\n" +
 	"\x0ecapacity_bytes\x18\x01 \x01(\x03R\rcapacityBytes\x12,\n" +
 	"\x12storage_class_name\x18\x02 \x01(\tR\x10storageClassName\"f\n" +

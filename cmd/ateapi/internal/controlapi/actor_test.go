@@ -648,6 +648,10 @@ func TestValidateTemplateVolumesUnchanged(t *testing.T) {
 	container := func(name string, mounts ...*ateapi.VolumeMount) *ateapi.Container {
 		return &ateapi.Container{Name: name, Image: "example.com/app:v1", VolumeMounts: mounts}
 	}
+	withMemory := func(tmpl *ateapi.ActorTemplate, memory int64) *ateapi.ActorTemplate {
+		tmpl.Resources = &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 1000, MemoryBytes: memory}}
+		return tmpl
+	}
 	dataMount := &ateapi.VolumeMount{Name: "data", MountPath: "/data"}
 	scratchMount := &ateapi.VolumeMount{Name: "scratch", MountPath: "/scratch"}
 
@@ -719,6 +723,19 @@ func TestValidateTemplateVolumesUnchanged(t *testing.T) {
 		oldTmpl: template(twoVolumes, container("main", dataMount, scratchMount)),
 		newTmpl: template(twoVolumes, container("main", scratchMount, dataMount)),
 		wantErr: true,
+	}, {
+		name:    "memory limit lowered under a durable dir with no size",
+		oldTmpl: withMemory(template(oneVolume, container("main", dataMount)), 512<<20),
+		newTmpl: withMemory(template(oneVolume, container("main", dataMount)), 256<<20),
+		wantErr: true,
+	}, {
+		name:    "memory limit raised under a durable dir with no size",
+		oldTmpl: withMemory(template(oneVolume, container("main", dataMount)), 256<<20),
+		newTmpl: withMemory(template(oneVolume, container("main", dataMount)), 512<<20),
+	}, {
+		name:    "memory limit lowered under a durable dir with a size",
+		oldTmpl: withMemory(template([]*ateapi.Volume{{Name: "data", DurableDir: &ateapi.DurableDirVolumeSource{SizeBytes: 128 << 20}}}, container("main", dataMount)), 512<<20),
+		newTmpl: withMemory(template([]*ateapi.Volume{{Name: "data", DurableDir: &ateapi.DurableDirVolumeSource{SizeBytes: 128 << 20}}}, container("main", dataMount)), 256<<20),
 	}, {
 		name:    "mountless container renamed",
 		oldTmpl: template(oneVolume, container("main", dataMount), container("sidecar")),

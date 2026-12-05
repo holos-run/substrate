@@ -411,6 +411,12 @@ message VolumeMount {
   // +k8s:maxLength=4096
   // +k8s:customValidation # clean absolute path, not /dev, outside /dev/pts, /proc and /sys
   string mount_path = 2;
+  // size_bytes is the durable-dir volume's size, as atelet's spec gives it,
+  // the same on every mount of the volume. 0 on the other volume types.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 size_bytes = 3;
 }
 
 // WakeupProbe describes how to check that a container is ready to serve.
