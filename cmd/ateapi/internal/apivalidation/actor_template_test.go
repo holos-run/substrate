@@ -30,6 +30,16 @@ import (
 )
 
 func TestValidateCreateActorTemplateRequest(t *testing.T) {
+	durableDirs := func(sizes ...int64) func(*ateapi.ActorTemplate) {
+		return func(tmpl *ateapi.ActorTemplate) {
+			for i, size := range sizes {
+				tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{Name: fmt.Sprintf("d%d", i), DurableDir: &ateapi.DurableDirVolumeSource{SizeBytes: size}})
+			}
+		}
+	}
+	sizePath := func(i int) *field.Path {
+		return field.NewPath("actor_template", "volumes").Index(i).Child("durable_dir", "size_bytes")
+	}
 	tests := []struct {
 		name string
 		req  *ateapi.CreateActorTemplateRequest
@@ -38,6 +48,22 @@ func TestValidateCreateActorTemplateRequest(t *testing.T) {
 		"valid",
 		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate()},
 		nil,
+	}, {
+		"durable dirs that share the memory limit",
+		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(durableDirs(0, 0, 0))},
+		nil,
+	}, {
+		"durable dirs that fill the memory limit",
+		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(durableDirs(256<<20, 0))},
+		nil,
+	}, {
+		"a durable dir larger than the memory limit",
+		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(durableDirs(513 << 20))},
+		field.ErrorList{field.Invalid(sizePath(0), nil, "")},
+	}, {
+		"durable dirs larger than the memory limit together",
+		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(durableDirs(512<<20, 0))},
+		field.ErrorList{field.Invalid(sizePath(1), nil, "")},
 	}, {
 		"valid golden egress rules",
 		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {

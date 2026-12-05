@@ -212,7 +212,7 @@ func TestShapeGVisor_Idempotent(t *testing.T) {
 // durable-dir mount hints.
 func TestShapeGVisor_Sandbox(t *testing.T) {
 	spec := BuildSandbox(testActorUID)
-	ShapeGVisor(spec, GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: SandboxID, DurableVolumes: []string{"data"}, Size: paritySize})
+	ShapeGVisor(spec, GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: SandboxID, DurableVolumes: []DurableVolume{{Name: "data"}}, Size: paritySize})
 	if spec.Process != nil || spec.Root != nil || spec.Mounts != nil {
 		t.Errorf("sandbox spec has process %v, root %v, mounts %v; want none", spec.Process, spec.Root, spec.Mounts)
 	}
@@ -228,8 +228,37 @@ func TestShapeGVisor_Sandbox(t *testing.T) {
 	if got, want := spec.Annotations["dev.gvisor.spec.mount.data.source"], "/node/actors/a/durable-dir/data"; got != want {
 		t.Errorf("durable-dir mount source annotation = %q, want %q", got, want)
 	}
-	if got, want := spec.Annotations["dev.gvisor.spec.mount.data.options"], "mode=0777"; got != want {
-		t.Errorf("durable-dir mount options annotation = %q, want %q", got, want)
+}
+
+// A durable-dir volume's tmpfs is capped at its size, or else at its share of
+// the actor's memory limit.
+func TestShapeGVisor_DurableVolumeSize(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sizeBytes int64
+		size      sizing.SandboxSize
+		others    int
+		want      string
+	}{
+		{name: "memory limit", size: sizing.SandboxSize{MemoryBytes: 512 << 20}, want: "mode=0777,size=536870912"},
+		{name: "volume size", sizeBytes: 64 << 20, size: sizing.SandboxSize{MemoryBytes: 512 << 20}, want: "mode=0777,size=67108864"},
+		{name: "volume size without memory limit", sizeBytes: 64 << 20, want: "mode=0777,size=67108864"},
+		{name: "no limit", want: "mode=0777"},
+		{name: "share of the memory limit", size: sizing.SandboxSize{MemoryBytes: 512 << 20}, others: 1, want: "mode=0777,size=268435456"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := BuildSandbox(testActorUID)
+			ShapeGVisor(spec, GVisorOptions{
+				ActorUID:       testActorUID,
+				ActorDirs:      parityActorDirs,
+				ContainerName:  SandboxID,
+				DurableVolumes: append([]DurableVolume{{Name: "data", SizeBytes: tc.sizeBytes}}, make([]DurableVolume, tc.others)...),
+				Size:           tc.size,
+			})
+			if got := spec.Annotations["dev.gvisor.spec.mount.data.options"]; got != tc.want {
+				t.Errorf("durable-dir mount options annotation = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

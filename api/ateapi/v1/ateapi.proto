@@ -1989,7 +1989,17 @@ message ImageVolumeSource {
 
 // DurableDirVolumeSource is a durable directory on rootfs that persists
 // across resumes and participates in snapshots.
-message DurableDirVolumeSource {}
+message DurableDirVolumeSource {
+  // size_bytes is the most data the directory holds. A write past it fails
+  // with ENOSPC. 0 means an even share of the template's memory limit across
+  // its durable_dir volumes. The durable_dir volumes together may hold no more
+  // than the memory limit. Only gVisor applies it, since its directory is a
+  // tmpfs in the sandbox's memory.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 size_bytes = 1;
+}
 
 // ExternalVolumeTemplate provisions an external volume per actor; the volume
 // lives only as long as the actor.
