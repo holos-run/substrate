@@ -442,6 +442,7 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 		{name: "gateway may not mint", mintErr: status.Error(codes.PermissionDenied, "denied"), want: envoy_type.StatusCode_InternalServerError},
 		{name: "mint request rejected", mintErr: status.Error(codes.InvalidArgument, "bad lifetime"), want: envoy_type.StatusCode_InternalServerError},
 		{name: "system header", header: ":path", want: envoy_type.StatusCode_InternalServerError},
+		{name: "envoy header", header: "x-envoy-original-path", want: envoy_type.StatusCode_InternalServerError},
 	}
 	for _, leg := range requestLegs {
 		t.Run(leg, func(t *testing.T) {
@@ -459,6 +460,97 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 					_, err := h.HandleRequestHeaders(context.Background(), md)
 					wantStatus(t, err, tc.want)
 				})
+			}
+		})
+	}
+}
+
+// A set_headers entry mints and sets its header on every request, whether or
+// not the actor sent it, and overwrites a value the actor sent. Headers it does
+// not name, such as the client's own Authorization, are not mutated.
+func TestSetHeadersInjection(t *testing.T) {
+	for _, leg := range requestLegs {
+		for _, tc := range []struct {
+			name    string
+			headers map[string]string
+		}{
+			{name: "header absent"},
+			{name: "actor sent a forged value", headers: map[string]string{"x-holos-actor": "forged"}},
+			{name: "client authorization untouched", headers: map[string]string{"authorization": "AWS4-HMAC-SHA256 client-own"}},
+		} {
+			t.Run(leg+"/"+tc.name, func(t *testing.T) {
+				hosts := []string{"api.example.com"}
+				effects := &ateapi.HttpRuleEffects{SetHeaders: []*ateapi.CredentialHeader{{
+					Header:   "X-Holos-Actor",
+					ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"api.example.com"}, ExpirationSeconds: 300},
+				}}}
+				policy := &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{Hostnames: hosts, Effects: effects}}}}
+				if leg == extproc.EgressCleartextFilterChainName {
+					policy = &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Http: &ateapi.HttpRule{Hostnames: hosts, Effects: effects}}}}
+				}
+				client := &egressMockClient{actor: runningActor(), policy: policy}
+				h := New(client, nil, 0, nil)
+				md := innerMetadata(leg, "GET", "api.example.com", nil)
+				maps.Copy(md.Headers, tc.headers)
+
+				res, err := h.HandleRequestHeaders(context.Background(), md)
+				if err != nil {
+					t.Fatalf("HandleRequestHeaders: %v", err)
+				}
+				setHeaders := res.Response.GetResponse().GetHeaderMutation().GetSetHeaders()
+				if len(setHeaders) != 1 {
+					t.Fatalf("got %d header mutations, want only X-Holos-Actor", len(setHeaders))
+				}
+				h0 := setHeaders[0]
+				if got := h0.GetHeader().GetKey(); got != "X-Holos-Actor" {
+					t.Errorf("header key = %q, want X-Holos-Actor", got)
+				}
+				if got := string(h0.GetHeader().GetRawValue()); got != "jwt-1" {
+					t.Errorf("header value = %q, want jwt-1", got)
+				}
+				if h0.GetAppendAction() != corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD {
+					t.Errorf("append action = %v, want OVERWRITE_IF_EXISTS_OR_ADD", h0.GetAppendAction())
+				}
+				want := &ateapi.MintActorJwtRequest{
+					Actor:             &ateapi.ObjectRef{Atespace: testEgressAtespace, Name: testEgressActor},
+					Audiences:         []string{"api.example.com"},
+					ExpirationSeconds: 300,
+				}
+				if got := client.lastMint.Load(); !proto.Equal(got, want) {
+					t.Errorf("MintActorJwt request = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A set_headers entry the API would refuse, from a policy stored before the
+// check or written around it, denies the request before any mint.
+func TestSetHeadersRefusesFramingHeaders(t *testing.T) {
+	set := func(header string) *ateapi.CredentialHeader {
+		return &ateapi.CredentialHeader{Header: header, ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"api.example.com"}, ExpirationSeconds: 300}}
+	}
+	for name, effects := range map[string]*ateapi.HttpRuleEffects{
+		"Content-Length":        {SetHeaders: []*ateapi.CredentialHeader{set("Content-Length")}},
+		"transfer-encoding":     {SetHeaders: []*ateapi.CredentialHeader{set("transfer-encoding")}},
+		"host":                  {SetHeaders: []*ateapi.CredentialHeader{set("host")}},
+		":authority":            {SetHeaders: []*ateapi.CredentialHeader{set(":authority")}},
+		"X-Envoy-Original-Path": {SetHeaders: []*ateapi.CredentialHeader{set("X-Envoy-Original-Path")}},
+		"set twice":             {SetHeaders: []*ateapi.CredentialHeader{set("X-Holos-Actor"), set("x-holos-actor")}},
+		"both replaced and set": {ReplaceHeaders: []*ateapi.CredentialHeader{set("authorization")}, SetHeaders: []*ateapi.CredentialHeader{set("Authorization")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+				Hostnames: []string{"api.example.com"},
+				Effects:   effects,
+			}}}}
+			client := &egressMockClient{actor: runningActor(), policy: policy}
+			h := New(client, nil, 0, nil)
+			_, err := h.HandleRequestHeaders(context.Background(),
+				innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
+			wantStatus(t, err, envoy_type.StatusCode_InternalServerError)
+			if calls := client.mintCalls.Load(); calls != 0 {
+				t.Errorf("MintActorJwt calls = %d, want 0", calls)
 			}
 		})
 	}

@@ -409,6 +409,11 @@ data:
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
               stat_prefix: mitm_http
+              # Drop request headers with underscores. Many servers read
+              # X_Foo as X-Foo, so an actor could otherwise send a value past
+              # an effect that sets X-Foo.
+              common_http_protocol_options: &request_leg_protocol_options
+                headers_with_underscores_action: DROP_HEADER
               # The egress request filter returns the explanatory 403. Keep
               # the HCM default disabled as a defense if a request ever gets
               # past that decision.
@@ -680,6 +685,7 @@ data:
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
               stat_prefix: mitm_cleartext
+              common_http_protocol_options: *request_leg_protocol_options
               # http_inspector steers HTTP/1.0 here; without this the codec
               # answers it 426 before any filter runs.
               http_protocol_options:

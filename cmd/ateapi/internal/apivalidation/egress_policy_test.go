@@ -427,6 +427,14 @@ func TestValidateDeleteActorEgressPolicyRequest(t *testing.T) {
 	}
 }
 
+// setActorHeader sets header to a 300-second actor JWT for api.example.com.
+func setActorHeader(header string) *ateapi.CredentialHeader {
+	return &ateapi.CredentialHeader{
+		Header:   header,
+		ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"api.example.com"}, ExpirationSeconds: 300},
+	}
+}
+
 func TestValidateEgressPolicyRules(t *testing.T) {
 	root := field.NewPath("egress_policy")
 	rules := root.Child("rules")
@@ -435,6 +443,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 	pattern := httpRule.Child("hostnames").Index(0)
 	ports := httpRule.Child("ports")
 	staticHeader := httpRule.Child("effects", "replace_headers").Index(0)
+	setHeader := httpRule.Child("effects", "set_headers").Index(0)
 	const badPattern = `must be a DNS hostname, optionally with a complete leftmost-label wildcard, or "*"`
 	validReq := func() *ateapi.CreateActorEgressPolicyRequest {
 		return &ateapi.CreateActorEgressPolicyRequest{
@@ -992,6 +1001,115 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 		},
 		want: field.ErrorList{
 			field.Required(rule.Child("https", "effects"), "at least one effect must be specified"),
+		},
+	}, {
+		name: "set header alone",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects = &ateapi.HttpRuleEffects{SetHeaders: []*ateapi.CredentialHeader{setActorHeader("X-Holos-Actor")}}
+		},
+	}, {
+		name: "set header on an https rule",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = &ateapi.EgressRule{Https: &ateapi.HttpsRule{
+				Hostnames: []string{"api.example.com"},
+				Effects:   &ateapi.HttpRuleEffects{SetHeaders: []*ateapi.CredentialHeader{setActorHeader("X-Holos-Actor")}},
+			}}
+		},
+	}, {
+		name: "set header next to a replaced header",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("X-Holos-Actor")}
+		},
+	}, {
+		name: "header both replaced and set",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("authorization")}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("header"), "authorization", "must not also be in replace_headers"),
+		},
+	}, {
+		name: "duplicate set header",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("X-Holos-Actor"), setActorHeader("x-holos-actor")}
+		},
+		want: field.ErrorList{
+			field.Duplicate(httpRule.Child("effects", "set_headers").Index(1).Child("header"), "x-holos-actor"),
+		},
+	}, {
+		name: "set header that frames the request",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("Content-Length")}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("header"), "Content-Length", "frames or routes the request and cannot be set"),
+		},
+	}, {
+		name: "set host header",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("Host")}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("header"), "Host", "frames or routes the request and cannot be set"),
+		},
+	}, {
+		name: "set pseudo-header",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader(":authority")}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("header"), ":authority", "must be an HTTP header name"),
+		},
+	}, {
+		name: "set envoy header",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("X-Envoy-Original-Path")}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("header"), "X-Envoy-Original-Path", "frames or routes the request and cannot be set"),
+		},
+	}, {
+		name: "set actor JWT for the rule's host as a URL",
+		mutate: func(p *ateapi.EgressPolicy) {
+			h := setActorHeader("X-Holos-Actor")
+			h.ActorJwt.Audiences = []string{"https://api.example.com", "http://api.example.com"}
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{h}
+		},
+	}, {
+		name: "set actor JWT for another host",
+		mutate: func(p *ateapi.EgressPolicy) {
+			h := setActorHeader("X-Holos-Actor")
+			h.ActorJwt.Audiences = []string{"api.example.com", "https://other.example.com"}
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{h}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("actor_jwt", "audiences").Index(1), "https://other.example.com", "must be one of the rule's hostnames, bare or as an https:// or http:// URL"),
+		},
+	}, {
+		name: "set actor JWT on a wildcard rule",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Hostnames = []string{"*.example.com"}
+			p.Rules[0].Http.Effects.SetHeaders = []*ateapi.CredentialHeader{setActorHeader("X-Holos-Actor")}
+		},
+		want: field.ErrorList{
+			field.Invalid(setHeader.Child("actor_jwt"), "X-Holos-Actor", "must not be set by a rule with a wildcard hostname"),
+		},
+	}, {
+		name: "replaced actor JWT keeps any audience",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.ReplaceHeaders[0] = actorJWTHeader("https://elsewhere.example.com")
+		},
+	}, {
+		name: "too many set headers",
+		mutate: func(p *ateapi.EgressPolicy) {
+			var injections []*ateapi.CredentialHeader
+			for i := range 17 {
+				injections = append(injections, setActorHeader(fmt.Sprintf("X-Set-%d", i)))
+			}
+			p.Rules[0].Http.Effects.SetHeaders = injections
+		},
+		want: field.ErrorList{
+			field.TooMany(httpRule.Child("effects", "set_headers"), 17, 16).WithOrigin("maxItems"),
 		},
 	}}
 	for _, tc := range tests {

@@ -339,6 +339,18 @@ func TestEgressManifestsShareIdentityWithTheInnerListener(t *testing.T) {
 	}
 }
 
+// A request leg drops headers with underscores, so an actor cannot send
+// X_Foo past an effect that sets X-Foo to a server that reads them as one.
+func TestEgressManifestsRequestLegsDropUnderscoreHeaders(t *testing.T) {
+	chains := list(mitmListener(t, bootstrapTree(t)), "filter_chains")
+	for _, name := range requestLegs {
+		opts := child(hcm(byName(chains, name)), "common_http_protocol_options")
+		if got := str(opts, "headers_with_underscores_action"); got != "DROP_HEADER" {
+			t.Errorf("chain %q headers_with_underscores_action = %q, want DROP_HEADER", name, got)
+		}
+	}
+}
+
 // http_inspector steers HTTP/1.0 onto the cleartext chain; the codec has to
 // accept it there, or those requests fail before any filter runs, unlogged.
 func TestEgressManifestsCleartextAcceptsHTTP10(t *testing.T) {

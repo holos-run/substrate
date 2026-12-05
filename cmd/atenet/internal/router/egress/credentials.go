@@ -73,10 +73,14 @@ func mapActorJWTError(err error) error {
 }
 
 // applyEffects resolves a matched rule's credential injections and returns the
-// header mutations to add to the request, or an error that denies it. Only a
-// header the request carries is replaced (headers is keyed by lowercased
-// name); a request without it goes out unchanged, and its credential is not
-// fetched.
+// header mutations to add to the request, or an error that denies it. A
+// replace_headers entry applies only when the request carries its header
+// (headers is keyed by lowercased name); a request without it goes out
+// unchanged, and its credential is not fetched. A set_headers entry applies to
+// every request.
+//
+// Every mutation overwrites all values the actor sent for the header, so a
+// client cannot pre-seed a value that survives injection.
 //
 // Any failure to produce a credential the request needs denies it, including
 // having no provider configured for a credential_uri entry. Actor JWTs need no
@@ -87,6 +91,24 @@ func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest
 		if _, ok := headers[strings.ToLower(inj.GetHeader())]; ok {
 			injections = append(injections, inj)
 		}
+	}
+	named := map[string]bool{}
+	for _, inj := range effects.GetReplaceHeaders() {
+		named[strings.ToLower(inj.GetHeader())] = true
+	}
+	for _, inj := range effects.GetSetHeaders() {
+		err := egresspolicy.SettableHeader(inj.GetHeader())
+		if err == nil && named[strings.ToLower(inj.GetHeader())] {
+			// The API refuses this; two mutations of one header would race.
+			err = fmt.Errorf("header %q is set more than once by the rule", inj.GetHeader())
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "egress denied: policy sets a header the gateway must not set",
+				slog.Any("actor", ref), slog.String("host", dest.Hostname), slog.String("header", inj.GetHeader()), slog.Any("err", err))
+			return nil, extproc.WrapReqError(envoy_type.StatusCode_InternalServerError, err, deniedBody)
+		}
+		named[strings.ToLower(inj.GetHeader())] = true
+		injections = append(injections, inj)
 	}
 	if len(injections) == 0 {
 		return nil, nil
@@ -116,8 +138,8 @@ func (h *Handler) applyEffects(ctx context.Context, ref resources.ActorRef, dest
 			}
 		}
 
-		// Overwrite any header the actor set itself, so a client cannot pre-seed a
-		// value that survives injection.
+		// Envoy matches the name case-insensitively and discards every value
+		// the actor sent for it.
 		setHeaders = append(setHeaders, &corev3.HeaderValueOption{
 			Header:       &corev3.HeaderValue{Key: inj.GetHeader(), RawValue: append([]byte(inj.GetPrefix()), secret...)},
 			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,

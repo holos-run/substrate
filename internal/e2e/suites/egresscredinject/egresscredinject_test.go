@@ -68,16 +68,25 @@ const (
 const placeholder = "Bearer actor-placeholder"
 
 // The echo rules also replace actorJWTHeader with an actor JWT for
-// actorJWTAudience.
+// actorJWTAudience, and set actorJWTSetHeader to one for the echo host.
 const (
-	actorJWTHeader   = "X-Actor-Token"
-	actorJWTAudience = "https://egresscredinject.invalid"
-	actorJWTLifetime = 600
+	actorJWTHeader    = "X-Actor-Token"
+	actorJWTSetHeader = "X-Actor-Set"
+	// actorJWTSetUnderscored is actorJWTSetHeader spelled with underscores.
+	actorJWTSetUnderscored = "X_Actor_Set"
+	actorJWTAudience       = "https://egresscredinject.invalid"
+	actorJWTLifetime       = 600
 )
 
 var withPlaceholder = []string{
 	"header=" + url.QueryEscape("Authorization:"+placeholder),
 	"header=" + url.QueryEscape(actorJWTHeader+":"+placeholder),
+	"header=" + url.QueryEscape(actorJWTSetHeader+":"+placeholder),
+	// A second value (the probe canonicalizes its name, so it goes out as a
+	// repeat), and the name spelled with underscores, which many servers
+	// read as the same header.
+	"header=" + url.QueryEscape(strings.ToLower(actorJWTSetHeader)+":"+placeholder),
+	"header=" + url.QueryEscape(actorJWTSetUnderscored+":"+placeholder),
 }
 
 // TestActorEgressCredentialInjection proves the injected credential reaches
@@ -89,10 +98,10 @@ var withPlaceholder = []string{
 //     received — the on-the-wire proof, not an inference from a status code —
 //     and not the placeholder, so an actor cannot choose the value that
 //     leaves. The same fetch echoes an actor JWT naming this actor in
-//     actorJWTHeader.
+//     actorJWTHeader and in actorJWTSetHeader.
 //   - no header: the same fetch without the placeholders echoes neither
-//     header — the gateway replaces only a header the request carries, and
-//     does not add one.
+//     replaced header — the gateway replaces only a header the request
+//     carries — but still echoes the actor JWT in actorJWTSetHeader.
 //   - cleartext: the same fetch over plain HTTP, allowed by an http rule
 //     with the same effect, echoes the injected credential too.
 //   - fail closed: a credential the policy requires but the provider will
@@ -162,7 +171,8 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 			if got := replaced["Authorization"]; got != wantHeader {
 				t.Errorf("upstream received Authorization %q, want the injected %q", got, wantHeader)
 			}
-			checkActorJWT(t, replaced[actorJWTHeader], actor.GetMetadata())
+			checkActorJWT(t, replaced[actorJWTHeader], actor.GetMetadata(), actorJWTAudience)
+			checkSetJWT(t, replaced, actor.GetMetadata(), setJWTAudience(echoHost))
 
 			// No header is added when the actor did not send one.
 			unasked := assertEchoedHeaders(t, "fetch without the headers", fetchEcho(t, ctx, rc, id, origin, nil))
@@ -171,6 +181,7 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 					t.Errorf("upstream received %s %q on a request that did not carry it, want none", h, got)
 				}
 			}
+			checkSetJWT(t, unasked, actor.GetMetadata(), setJWTAudience(echoHost))
 		})
 	}
 
@@ -271,13 +282,29 @@ func assertEchoedHeaders(t *testing.T, step string, resp fetchResponse) map[stri
 	return decodeEchoedHeaders(t, step, resp.Body)
 }
 
+// checkSetJWT checks that the upstream received exactly one value in
+// actorJWTSetHeader, an actor JWT, and nothing under the underscored name.
+func checkSetJWT(t *testing.T, echoed map[string]string, actor *ateapi.ResourceMetadata, audience string) {
+	t.Helper()
+	got := echoed[actorJWTSetHeader]
+	if strings.Contains(got, ",") || strings.Contains(got, placeholder) {
+		t.Errorf("upstream received %s %q, want only the gateway's JWT", actorJWTSetHeader, got)
+	}
+	checkActorJWT(t, got, actor, audience)
+	for name, value := range echoed {
+		if strings.EqualFold(name, actorJWTSetUnderscored) {
+			t.Errorf("upstream received %s %q, want the underscored header dropped", name, value)
+		}
+	}
+}
+
 // checkActorJWT checks the claims of an injected actor JWT against the actor
 // and the echo rules' actor_jwt source. It does not verify the signature.
-func checkActorJWT(t *testing.T, jwt string, actor *ateapi.ResourceMetadata) {
+func checkActorJWT(t *testing.T, jwt string, actor *ateapi.ResourceMetadata, audience string) {
 	t.Helper()
 	parts := strings.Split(jwt, ".")
 	if len(parts) != 3 {
-		t.Errorf("upstream received %s %q, want an actor JWT", actorJWTHeader, jwt)
+		t.Errorf("upstream received %q, want an actor JWT", jwt)
 		return
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -298,8 +325,8 @@ func checkActorJWT(t *testing.T, jwt string, actor *ateapi.ResourceMetadata) {
 	if want := "actor/" + actor.GetAtespace() + "/" + actor.GetName(); claims.Subject != want {
 		t.Errorf("actor JWT sub is %q, want %q", claims.Subject, want)
 	}
-	if !slices.Equal(aud, []string{actorJWTAudience}) {
-		t.Errorf("actor JWT aud is %q, want [%q]", aud, actorJWTAudience)
+	if !slices.Equal(aud, []string{audience}) {
+		t.Errorf("actor JWT aud is %q, want [%q]", aud, audience)
 	}
 	if got := claims.Expiration - claims.IssuedAt; got != actorJWTLifetime {
 		t.Errorf("actor JWT lives %vs (exp - iat), want %ds", got, actorJWTLifetime)
@@ -386,9 +413,11 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	// Exercise each credential outcome on both HTTP and HTTPS: the echo
 	// origin's credential resolves, and each fail-closed host's cannot.
 	echoHTTPSRule := e2e.EgressInjectHeader("Authorization", "Bearer ", e2e.CredentialInjectionURI, echoHost, echoHost+".cluster.local")
-	echoHTTPSRule.Https.Effects.ReplaceHeaders = append(echoHTTPSRule.Https.Effects.ReplaceHeaders, actorJWTInjection())
+	echoHTTPSRule.Https.Effects.ReplaceHeaders = append(echoHTTPSRule.Https.Effects.ReplaceHeaders, actorJWTInjection(actorJWTHeader, actorJWTAudience))
+	echoHTTPSRule.Https.Effects.SetHeaders = []*ateapi.CredentialHeader{actorJWTInjection(actorJWTSetHeader, setJWTAudience(echoHost))}
 	echoHTTPRule := e2e.EgressInjectHeaderHTTP("Authorization", "Bearer ", e2e.CredentialInjectionURI, echoHost, echoHost+".cluster.local")
-	echoHTTPRule.Http.Effects.ReplaceHeaders = append(echoHTTPRule.Http.Effects.ReplaceHeaders, actorJWTInjection())
+	echoHTTPRule.Http.Effects.ReplaceHeaders = append(echoHTTPRule.Http.Effects.ReplaceHeaders, actorJWTInjection(actorJWTHeader, actorJWTAudience))
+	echoHTTPRule.Http.Effects.SetHeaders = []*ateapi.CredentialHeader{actorJWTInjection(actorJWTSetHeader, setJWTAudience(echoHost))}
 	rules := []*ateapi.EgressRule{echoHTTPSRule, echoHTTPRule}
 	for _, credential := range []struct {
 		host string
@@ -410,11 +439,15 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	}
 }
 
-func actorJWTInjection() *ateapi.CredentialHeader {
+// setJWTAudience is the audience of the actor JWT the echo rules set: the
+// API binds a set actor JWT to one of its rule's hosts.
+func setJWTAudience(echoHost string) string { return "https://" + echoHost }
+
+func actorJWTInjection(header, audience string) *ateapi.CredentialHeader {
 	return &ateapi.CredentialHeader{
-		Header: actorJWTHeader,
+		Header: header,
 		ActorJwt: &ateapi.ActorJwtSource{
-			Audiences:         []string{actorJWTAudience},
+			Audiences:         []string{audience},
 			ExpirationSeconds: actorJWTLifetime,
 		},
 	}

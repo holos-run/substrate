@@ -792,7 +792,7 @@ message AllPorts {}
 
 // HttpRuleEffects contains effects applied by a matching HTTP or HTTPS rule.
 //
-// +k8s:customValidation # for "at least one" and duplicate headers
+// +k8s:customValidation # for "at least one" and a header in both lists
 message HttpRuleEffects {
   // Replaces placeholder request headers with credentials. A header is
   // replaced only when the request from the Actor carries it; requests
@@ -814,16 +814,40 @@ message HttpRuleEffects {
   // +k8s:customUnique # case-insensitive
   // +k8s:customValidation # for duplicate headers
   repeated CredentialHeader replace_headers = 1;
+
+  // Sets request headers to credentials on every request, whether or not the
+  // Actor sent them. Any value the Actor sent for the header is discarded, so
+  // the Actor cannot choose what the destination receives in it. Use it for a
+  // header the Actor's client does not send, such as an identity header next
+  // to the client's own Authorization. Header names must be unique
+  // case-insensitively, and must not also appear in replace_headers.
+  //
+  // Headers that frame or route the request, such as Host, Content-Length,
+  // Transfer-Encoding and Connection, and x-envoy- headers, are refused.
+  //
+  // An actor_jwt entry is bound to the rule's hosts: each audience must be
+  // one of the rule's hostnames, bare or as an https:// or http:// URL, and
+  // the rule must not have a wildcard hostname.
+  //
+  // The transport caveats of replace_headers apply.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=map
+  // +k8s:listMapKey=header
+  // +k8s:customUnique # case-insensitive
+  // +k8s:customValidation # for duplicate and forbidden headers
+  repeated CredentialHeader set_headers = 2;
 }
 
-// CredentialHeader replaces the value of an HTTP request header with a
-// credential. The Actor sends the header with a placeholder value, such as
-// `Authorization: <something>`; the gateway discards that value and forwards
-// the header with the credential instead. The placeholder itself is not
-// inspected, so any value works. A request without the header is not
-// modified.
+// CredentialHeader sets an HTTP request header to a credential. In
+// replace_headers, the Actor sends the header with a placeholder value, such
+// as `Authorization: <something>`; the gateway discards that value and
+// forwards the header with the credential instead. The placeholder itself is
+// not inspected, so any value works, and a request without the header is not
+// modified. In set_headers, the header is set on every request.
 message CredentialHeader {
-  // The case-insensitive HTTP request header to replace when present.
+  // The case-insensitive HTTP request header to set.
   //
   // +k8s:required
   // +k8s:customValidation # format

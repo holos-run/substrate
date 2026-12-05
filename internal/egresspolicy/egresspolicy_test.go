@@ -542,3 +542,16 @@ func TestValidateDNSEgressPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSettableHeader(t *testing.T) {
+	for _, name := range []string{"X-Holos-Actor", "authorization", "x-envoyish", "X-Api-Key"} {
+		if err := SettableHeader(name); err != nil {
+			t.Errorf("SettableHeader(%q) = %v, want nil", name, err)
+		}
+	}
+	for _, name := range []string{"", ":authority", "Host", "CONTENT-LENGTH", "transfer-encoding", "Connection", "te", "Upgrade", "X-Envoy-Original-Path", "x-envoy-"} {
+		if err := SettableHeader(name); err == nil {
+			t.Errorf("SettableHeader(%q) = nil, want an error", name)
+		}
+	}
+}
