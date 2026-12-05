@@ -663,6 +663,12 @@ message WorkloadSpec {
 }
 
 message DurableDirVolumeSource {
+  // size_bytes is the volume's size: ateapi.DurableDirVolumeSource.size_bytes,
+  // or its share of the memory limit when that is 0.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 size_bytes = 1;
 }
 
 message ExternalVolumeSource {

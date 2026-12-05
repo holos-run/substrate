@@ -96,3 +96,14 @@ func (s SandboxSize) ApplyToOCISpec(spec *specs.Spec) {
 		spec.Linux.Resources.Memory.Limit = &limit
 	}
 }
+
+// DurableDirSize is the size of a durable-dir volume that sets sizeBytes, in
+// a template with memoryBytes of memory and n durable-dir volumes: sizeBytes,
+// or else an even share of the memory, so that n volumes that set none hold
+// no more than the actor's memory together.
+func DurableDirSize(sizeBytes, memoryBytes int64, n int) int64 {
+	if sizeBytes > 0 || n <= 0 {
+		return sizeBytes
+	}
+	return memoryBytes / int64(n)
+}

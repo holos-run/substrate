@@ -37,11 +37,20 @@ type GVisorOptions struct {
 	ActorDirs     *ateworkerpb.ActorDirs
 	ContainerName string
 	// DurableVolumes are declared on the sandbox spec only.
-	DurableVolumes []string
+	DurableVolumes []DurableVolume
 	// Size sizes the container's cgroup leaf and caps its /tmp. Only gVisor
 	// applies it; a microVM container's limits come from its own declared
 	// resources (see sizing).
 	Size sizing.SandboxSize
+}
+
+// DurableVolume is a durable-dir volume of the sandbox.
+type DurableVolume struct {
+	Name string
+	// SizeBytes caps the volume's tmpfs. The control plane resolves it
+	// (sizing.DurableDirSize); 0, from one that does not, means an even share
+	// of the actor's memory limit across the sandbox's durable-dir volumes.
+	SizeBytes int64
 }
 
 // GVisorCgroupLeaf names an actor container's cgroup relative to the pod scope.
@@ -50,7 +59,8 @@ func GVisorCgroupLeaf(actorUID, containerName string) string {
 }
 
 // ShapeGVisor adds runsc CRI annotations, durable-dir mount hints, and
-// per-container cgroups to the spec, caps /tmp at half the memory limit, and
+// per-container cgroups to the spec, caps each durable-dir volume at its size
+// and /tmp at half the memory limit, and
 // drops mounts and mount options runsc supplies or ignores. It is idempotent.
 func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 	if spec.Annotations == nil {
@@ -60,12 +70,18 @@ func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 	if o.ContainerName == SandboxID {
 		spec.Annotations["io.kubernetes.cri.container-type"] = "sandbox"
 		for _, v := range o.DurableVolumes {
-			spec.Annotations["dev.gvisor.spec.mount."+v+".type"] = "tmpfs"
-			spec.Annotations["dev.gvisor.spec.mount."+v+".share"] = "container"
-			spec.Annotations["dev.gvisor.spec.mount."+v+".source"] = filepath.Join(o.ActorDirs.GetDurableDirVolumeMountsDir(), v)
+			prefix := "dev.gvisor.spec.mount." + v.Name
+			spec.Annotations[prefix+".type"] = "tmpfs"
+			spec.Annotations[prefix+".share"] = "container"
+			spec.Annotations[prefix+".source"] = filepath.Join(o.ActorDirs.GetDurableDirVolumeMountsDir(), v.Name)
 			// A tmpfs root is 01777 by default. Make it 0777, as Kubernetes
 			// creates an emptyDir.
-			spec.Annotations["dev.gvisor.spec.mount."+v+".options"] = "mode=0777"
+			opts := "mode=0777"
+			// runsc's tmpfs defaults to half of the node's memory.
+			if size := sizing.DurableDirSize(v.SizeBytes, o.Size.MemoryBytes, len(o.DurableVolumes)); size > 0 {
+				opts += fmt.Sprintf(",size=%d", size)
+			}
+			spec.Annotations[prefix+".options"] = opts
 		}
 	} else {
 		spec.Annotations["io.kubernetes.cri.container-type"] = "container"

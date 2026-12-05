@@ -34,6 +34,7 @@ import (
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/sizing"
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -415,6 +416,20 @@ func validateTemplateVolumesUnchanged(oldTemplate, newTemplate *ateapi.ActorTemp
 		}) {
 			return apierror.FailedPrecondition(
 				"volume mounts of container %q differ between the current and the new actor template; volume mounts must be identical to repoint an actor", oldC.GetName())
+		}
+	}
+	// A durable-dir volume that sets no size takes a share of the memory
+	// limit, so a new limit resizes it. A smaller one might not hold the data.
+	oldMemory, newMemory := oldTemplate.GetResources().GetLimits().GetMemoryBytes(), newTemplate.GetResources().GetLimits().GetMemoryBytes()
+	n := durableDirCount(oldTemplate)
+	for _, vol := range oldTemplate.GetVolumes() {
+		dd := vol.GetDurableDir()
+		if dd == nil {
+			continue
+		}
+		if sizing.DurableDirSize(dd.GetSizeBytes(), newMemory, n) < sizing.DurableDirSize(dd.GetSizeBytes(), oldMemory, n) {
+			return apierror.FailedPrecondition(
+				"durable_dir volume %q would be smaller in the new actor template, whose memory limit is lower; set its size_bytes, or keep the memory limit, to repoint an actor", vol.GetName())
 		}
 	}
 	return nil

@@ -40,8 +40,8 @@ type runsc struct {
 	actorDirs *ateworkerpb.ActorDirs
 	// size is the actor's declared limits.
 	size sizing.SandboxSize
-	// durableVolumes are the durable-dir volume names declared to the sandbox.
-	durableVolumes []string
+	// durableVolumes are the durable-dir volumes declared to the sandbox.
+	durableVolumes []ocispec.DurableVolume
 	// containers are the workload's containers, from the request.
 	containers []*ateworkerpb.Container
 	// flags holds the configured flags; must not be nil.
@@ -85,17 +85,17 @@ func (r *runsc) command(ctx context.Context, args []string) *exec.Cmd {
 	return cmd
 }
 
-// durableVolumeNames returns the sorted, deduplicated durable-dir volume names
-// mounted by workload containers.
-func durableVolumeNames(spec *ateworkerpb.WorkloadSpec) []string {
-	var names []string
+// durableVolumes returns the durable-dir volumes mounted by workload
+// containers, sorted by name, one per volume.
+func durableVolumes(spec *ateworkerpb.WorkloadSpec) []ocispec.DurableVolume {
+	var vols []ocispec.DurableVolume
 	for _, c := range spec.GetContainers() {
 		for _, m := range c.GetDurableDirVolumeMounts() {
-			names = append(names, m.GetName())
+			vols = append(vols, ocispec.DurableVolume{Name: m.GetName(), SizeBytes: m.GetSizeBytes()})
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	slices.SortStableFunc(vols, func(a, b ocispec.DurableVolume) int { return strings.Compare(a.Name, b.Name) })
+	return slices.CompactFunc(vols, func(a, b ocispec.DurableVolume) bool { return a.Name == b.Name })
 }
 
 // noRootContainerArgs returns the flag that tells runsc the sandbox has no

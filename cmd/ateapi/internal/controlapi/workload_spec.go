@@ -20,6 +20,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"go.ate.dev/substrate/internal/sizing"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -34,6 +35,17 @@ func toAteletResources(r *ateapi.ResourceRequirements) *ateletpb.ResourceRequire
 	return &ateletpb.ResourceRequirements{Limits: &ateletpb.Resources{CpuMillicores: l.GetCpuMillicores(), MemoryBytes: l.GetMemoryBytes()}}
 }
 
+// durableDirCount is how many durable-dir volumes tmpl declares.
+func durableDirCount(tmpl *ateapi.ActorTemplate) int {
+	n := 0
+	for _, vol := range tmpl.GetVolumes() {
+		if vol.GetDurableDir() != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // workloadSpecFromActorTemplate builds a WorkloadSpec from the template;
 // container env is copied verbatim.
 func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string) (*ateletpb.WorkloadSpec, error) {
@@ -41,12 +53,16 @@ func workloadSpecFromActorTemplate(actorTemplate *ateapi.ActorTemplate, volumes 
 
 	// Convert volumes to atelet's representation.  ActorTemplate validation has
 	// already ensured that only one source is set.
+	durableDirs := durableDirCount(actorTemplate)
+	memory := actorTemplate.GetResources().GetLimits().GetMemoryBytes()
 	for _, vol := range actorTemplate.GetVolumes() {
 		switch {
 		case vol.GetDurableDir() != nil:
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
-				Name:       vol.GetName(),
-				DurableDir: &ateletpb.DurableDirVolumeSource{},
+				Name: vol.GetName(),
+				DurableDir: &ateletpb.DurableDirVolumeSource{
+					SizeBytes: sizing.DurableDirSize(vol.GetDurableDir().GetSizeBytes(), memory, durableDirs),
+				},
 			})
 
 		case vol.GetSystemInfo() != nil:

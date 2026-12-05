@@ -102,3 +102,20 @@ func TestApplyToOCISpecNoopWhenEmpty(t *testing.T) {
 		t.Error("empty SandboxSize mutated spec")
 	}
 }
+
+func TestDurableDirSize(t *testing.T) {
+	for _, tc := range []struct {
+		size, memory int64
+		n            int
+		want         int64
+	}{
+		{size: 64 << 20, memory: 512 << 20, n: 2, want: 64 << 20},
+		{memory: 512 << 20, n: 1, want: 512 << 20},
+		{memory: 512 << 20, n: 3, want: (512 << 20) / 3},
+		{memory: 512 << 20, n: 0, want: 0},
+	} {
+		if got := DurableDirSize(tc.size, tc.memory, tc.n); got != tc.want {
+			t.Errorf("DurableDirSize(%d, %d, %d) = %d, want %d", tc.size, tc.memory, tc.n, got, tc.want)
+		}
+	}
+}
