@@ -124,9 +124,11 @@ so an actor recreated under the same name is decided with its predecessor's
 policy until the entry expires. Every policy denial answers a fixed
 `egress denied` body; the reason is in the sidecar's log.
 
-Credential injection (`replace_headers`) runs on both request legs: a header
-the request carries is replaced with the credential from the provider, and a
-request without it is forwarded unchanged. See
+Credential injection runs on both request legs. A `replace_headers` header
+the request carries is replaced with the credential, and a request without
+it is forwarded unchanged. A `set_headers` header is set on every request,
+over any value the actor sent. The request legs drop headers spelled with
+underscores, so `X_Foo` cannot reach a server that reads it as `X-Foo`. See
 `docs/guides/egress-credential-injection.md`.
 
 An https rule's client certificate (`tls_effects`) is answered as an SDS

@@ -34,6 +34,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"go.ate.dev/substrate/internal/ateapiauth"
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 // credentialURIScheme is the only scheme a credential URI may carry.
@@ -113,14 +114,16 @@ func providerNameFromURI(raw string) (string, error) {
 }
 
 // validateInjectHeader rejects header names the egress gateway's ext_proc
-// mutation rules (disallow_system + disallow_is_error) would turn into a hard
-// request failure: the HTTP/2 pseudo-headers and Host. The egress-policy API
-// validates header format on write, so this is a defensive backstop.
+// mutation rules turn into a 500: the HTTP/2 pseudo-headers and Host
+// (disallow_system), and the x-envoy- headers (allow_envoy is unset), each
+// with disallow_is_error. The API checks only that the name is a valid
+// header name for replace_headers, so this check is the one that refuses
+// them there, before a credential is fetched.
 func validateInjectHeader(name string) error {
 	if name == "" {
 		return fmt.Errorf("credential injection header is required")
 	}
-	if strings.HasPrefix(name, ":") || strings.EqualFold(name, "host") {
+	if strings.HasPrefix(name, ":") || strings.EqualFold(name, "host") || egresspolicy.EnvoyHeader(name) {
 		return fmt.Errorf("credential injection header %q is a system header the gateway forbids mutating", name)
 	}
 	return nil

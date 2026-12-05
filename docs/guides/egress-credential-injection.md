@@ -178,6 +178,63 @@ third of its lifetime is left, so the upstream always gets a token with at
 least that much time remaining: 300 seconds for the 900-second lifetime above.
 Concurrent requests that need the same token share one mint.
 
+### Set headers
+
+`replaceHeaders` only replaces a header the actor sends. When the actor's
+client already uses that header for something else, such as its own
+`Authorization`, use `setHeaders` to put the credential in a header of its
+own. The gateway sets a `setHeaders` header on every request the rule
+decides, whether or not the actor sent it, and discards any value the actor
+sent for it:
+
+```yaml
+rules:
+- https:
+    hostnames: ["store.example.com"]
+    effects:
+      setHeaders:
+      - header: X-Actor-Token
+        actorJwt:
+          audiences: ["store.example.com"]
+          expirationSeconds: 300
+```
+
+The actor's own `Authorization` reaches the upstream unchanged. `setHeaders`
+entries take the same fields as `replaceHeaders` entries, including
+`credentialUri`. A header must not appear in both lists. The API refuses
+headers that frame or route the request: pseudo-headers, `Host`,
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
+`Proxy-Connection`, `TE`, `Trailer`, `Upgrade`, `Expect` and `x-envoy-`
+headers.
+
+The gateway adds an `actorJwt` entry to requests the actor did not ask to
+carry it, so the token is bound to the rule's hosts. Each audience must be
+one of the rule's `hostnames`, bare or as an `https://` or `http://` URL, and
+the rule must not have a wildcard hostname.
+
+Only the Envoy dataplane implements `setHeaders`. agentgateway ignores the
+field: it sets no header, and a value the actor sent passes through.
+
+Use an `https` rule for an actor JWT. On an `http` rule the gateway sends the
+bearer token in cleartext.
+
+#### What the upstream can trust
+
+The JWT proves that the request came through the gateway under a policy
+for the actor named in `sub`. It does not prove which process in the
+actor's sandbox made the request. An upstream that trusts the header must
+verify the JWT's signature, `aud` and `sub`, and decide for itself which
+subjects to accept. It must not trust the header's presence:
+
+- An actor can send a header of that name to a destination whose rule does
+  not set it.
+- The gateway drops request headers spelled with underscores, such as
+  `X_Actor_Token`, but it forwards request trailers as the actor sent them.
+  An upstream must not merge trailers into headers.
+- The gateway reuses a token until a third of its lifetime is left, so
+  requests in that window carry the same `jti`. A `jti` does not identify a
+  request.
+
 ### Token exchange
 
 An entry can set `tokenExchange` instead. The gateway mints an actor JWT,
@@ -347,6 +404,8 @@ different certificates never share a connection to the origin.
 |---|---|
 | Request decided by an `http` or `https` rule, carries the header, provider configured, credential resolves | Header value replaced with the credential; request re-originated upstream |
 | Request decided by an `http` or `https` rule, does not carry the header | Forwarded unchanged; no credential is fetched |
+| Request decided by an `http` or `https` rule with a `setHeaders` entry (Envoy) | Header set to the credential, with or without an actor-sent value; the failures below apply as for a carried header |
+| Request decided by an `http` or `https` rule with a `setHeaders` entry (agentgateway) | `setHeaders` ignored; the actor's own value, if any, passes |
 | Request decided by an `http` or `https` rule, carries the header, no provider configured (`--credential-provider='{"enabled":false}'`) | **500** (Envoy) or **403** (agentgateway), fail closed |
 | Secret missing, or namespace not authorized for the atespace | **403**, fail closed |
 | Provider unreachable or timed out | **503**, fail closed but retryable |
@@ -366,10 +425,10 @@ different certificates never share a connection to the origin.
 | `actorCertificate`, any other mint failure | **500**, fail closed |
 | `credentialProviderBundle` client certificate that is not a PEM key and chain, is outside its validity period, or has a key Envoy cannot load | **503**, fail closed |
 
-A request that does not carry the header skips injection. On an HTTP or HTTPS
-request that carries it, any failure to produce the credential, including
-having no provider, denies the request rather than letting it out without
-the credential.
+A request that does not carry a `replaceHeaders` header skips its injection.
+On an HTTP or HTTPS request that carries it, or under a `setHeaders` entry,
+any failure to produce the credential, including having no provider, denies
+the request rather than letting it out without the credential.
 
 ## For cluster admins
 

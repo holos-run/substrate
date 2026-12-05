@@ -98,6 +98,7 @@ func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation,
 		if member == "" {
 			continue // handled by the union check
 		}
+		errs = append(errs, validateSetHeaderAudiences(p.Index(i).Child(member), rule, patterns)...)
 		for j, pattern := range patterns {
 			path := p.Index(i).Child(member, "hostnames").Index(j)
 			for _, port := range portKeysOf(ports) {
@@ -109,6 +110,48 @@ func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation,
 				case prior.rule != i: // a repeat within one rule is reported by the set check
 					errs = append(errs, field.Invalid(path, pattern, fmt.Sprintf("ties with %s on %s", prior.path, port)))
 				}
+			}
+		}
+	}
+	return errs
+}
+
+// validateSetHeaderAudiences binds each actor JWT a rule sets on every request
+// to the rule's own hosts: every audience must be one of its hostnames, bare
+// or as an https:// or http:// URL. A token the gateway adds unasked then
+// reaches only a host that accepts it, never a third party that could replay
+// it. A wildcard hostname would leave the host open, so such a rule cannot
+// set an actor JWT.
+func validateSetHeaderAudiences(p *field.Path, rule *ateapi.EgressRule, hostnames []string) field.ErrorList {
+	var effects *ateapi.HttpRuleEffects
+	switch {
+	case rule.GetHttp() != nil:
+		effects = rule.GetHttp().GetEffects()
+	case rule.GetHttps() != nil:
+		effects = rule.GetHttps().GetEffects()
+	}
+	allowed := map[string]bool{}
+	wildcard := false
+	for _, h := range hostnames {
+		if strings.Contains(h, "*") {
+			wildcard = true
+		}
+		allowed[h], allowed["https://"+h], allowed["http://"+h] = true, true, true
+	}
+	var errs field.ErrorList
+	for j, inj := range effects.GetSetHeaders() {
+		src := inj.GetActorJwt()
+		if src == nil {
+			continue
+		}
+		path := p.Child("effects", "set_headers").Index(j).Child("actor_jwt")
+		if wildcard {
+			errs = append(errs, field.Invalid(path, inj.GetHeader(), "must not be set by a rule with a wildcard hostname"))
+			continue
+		}
+		for k, aud := range src.GetAudiences() {
+			if !allowed[aud] {
+				errs = append(errs, field.Invalid(path.Child("audiences").Index(k), aud, "must be one of the rule's hostnames, bare or as an https:// or http:// URL"))
 			}
 		}
 	}
@@ -172,13 +215,41 @@ func ValidateCustom_TlsPassthroughRule_Hostnames(_ context.Context, _ operation.
 
 func ValidateCustom_HttpRuleEffects(_ context.Context, _ operation.Operation, p *field.Path, effects, _ *ateapi.HttpRuleEffects) field.ErrorList {
 	var errs field.ErrorList
-	if len(effects.GetReplaceHeaders()) == 0 {
+	if len(effects.GetReplaceHeaders()) == 0 && len(effects.GetSetHeaders()) == 0 {
 		errs = append(errs, field.Required(p, "at least one effect must be specified"))
+	}
+	// A header in both lists would be replaced and set at once.
+	replaced := map[string]bool{}
+	for _, inj := range effects.GetReplaceHeaders() {
+		replaced[strings.ToLower(inj.GetHeader())] = true
+	}
+	for i, inj := range effects.GetSetHeaders() {
+		if inj != nil && replaced[strings.ToLower(inj.GetHeader())] {
+			errs = append(errs, field.Invalid(p.Child("set_headers").Index(i).Child("header"), inj.GetHeader(), "must not also be in replace_headers"))
+		}
 	}
 	return errs
 }
 
 func ValidateCustom_HttpRuleEffects_ReplaceHeaders(_ context.Context, _ operation.Operation, p *field.Path, injections, _ []*ateapi.CredentialHeader) field.ErrorList {
+	return validateUniqueHeaders(p, injections)
+}
+
+func ValidateCustom_HttpRuleEffects_SetHeaders(_ context.Context, _ operation.Operation, p *field.Path, injections, _ []*ateapi.CredentialHeader) field.ErrorList {
+	errs := validateUniqueHeaders(p, injections)
+	for i, inj := range injections {
+		if inj == nil || !formatPattern_ate_http_header_name.MatchString(inj.GetHeader()) {
+			continue // handled by DV
+		}
+		if err := egresspolicy.SettableHeader(inj.GetHeader()); err != nil {
+			errs = append(errs, field.Invalid(p.Index(i).Child("header"), inj.GetHeader(), "frames or routes the request and cannot be set"))
+		}
+	}
+	return errs
+}
+
+// validateUniqueHeaders reports a header named twice, case-insensitively.
+func validateUniqueHeaders(p *field.Path, injections []*ateapi.CredentialHeader) field.ErrorList {
 	var errs field.ErrorList
 	seenHeaders := map[string]bool{}
 	for i, inj := range injections {
