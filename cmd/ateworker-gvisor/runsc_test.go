@@ -430,3 +430,21 @@ func TestRestoreWorkloadRejectsEmptyRestoreDir(t *testing.T) {
 		})
 	}
 }
+
+// durableVolumes declares each volume once, with its size, however many
+// containers mount it.
+func TestDurableVolumes(t *testing.T) {
+	spec := &ateworkerpb.WorkloadSpec{Containers: []*ateworkerpb.Container{
+		{Name: "app", DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{
+			{Name: "data", MountPath: "/data", SizeBytes: 64 << 20},
+			{Name: "cache", MountPath: "/cache"},
+		}},
+		{Name: "sidecar", DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{
+			{Name: "data", MountPath: "/shared", SizeBytes: 64 << 20},
+		}},
+	}}
+	want := []ocispec.DurableVolume{{Name: "cache"}, {Name: "data", SizeBytes: 64 << 20}}
+	if got := durableVolumes(spec); !reflect.DeepEqual(got, want) {
+		t.Errorf("durableVolumes() = %+v, want %+v", got, want)
+	}
+}

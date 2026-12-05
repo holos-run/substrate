@@ -16,10 +16,12 @@ package apivalidation
 
 import (
 	"context"
+	"fmt"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/sizing"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -66,6 +68,7 @@ func ValidateCustom_CreateActorTemplateRequest_ActorTemplate(_ context.Context, 
 	for _, vol := range value.GetVolumes() {
 		declared[vol.GetName()] = true
 	}
+	errs = append(errs, validateDurableDirSizes(fldPath, value)...)
 	for i, ctr := range value.GetContainers() {
 		for j, mount := range ctr.GetVolumeMounts() {
 			name := mount.GetName()
@@ -78,6 +81,41 @@ func ValidateCustom_CreateActorTemplateRequest_ActorTemplate(_ context.Context, 
 					name, "must reference a volume declared in the template"))
 			}
 		}
+	}
+	return errs
+}
+
+// validateDurableDirSizes requires the durable-dir volumes to hold no more
+// than the template's memory limit together, each at its size_bytes or its
+// default share (sizing.DurableDirSize). On gVisor their data is in memory.
+func validateDurableDirSizes(fldPath *field.Path, tmpl *ateapi.ActorTemplate) field.ErrorList {
+	memory := tmpl.GetResources().GetLimits().GetMemoryBytes()
+	if memory <= 0 {
+		return nil // required is enforced on resources
+	}
+	n := 0
+	for _, vol := range tmpl.GetVolumes() {
+		if vol.GetDurableDir() != nil {
+			n++
+		}
+	}
+	var errs field.ErrorList
+	left := memory
+	for i, vol := range tmpl.GetVolumes() {
+		if vol.GetDurableDir() == nil {
+			continue
+		}
+		size := sizing.DurableDirSize(vol.GetDurableDir().GetSizeBytes(), memory, n)
+		p := fldPath.Child("volumes").Index(i).Child("durable_dir", "size_bytes")
+		if size > memory {
+			errs = append(errs, field.Invalid(p, size, fmt.Sprintf("must not exceed resources.limits.memory_bytes (%d)", memory)))
+			continue
+		}
+		if size > left {
+			errs = append(errs, field.Invalid(p, size, fmt.Sprintf("the durable_dir volumes together must not exceed resources.limits.memory_bytes (%d)", memory)))
+			continue
+		}
+		left -= size
 	}
 	return errs
 }

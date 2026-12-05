@@ -36,7 +36,7 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 			template: &ateapi.ActorTemplate{
 				Metadata: &ateapi.ResourceMetadata{Atespace: "agent-ns", Name: "tmpl1"},
 				Volumes: []*ateapi.Volume{
-					{Name: "home", DurableDir: &ateapi.DurableDirVolumeSource{}},
+					{Name: "home", DurableDir: &ateapi.DurableDirVolumeSource{SizeBytes: 64 << 20}},
 				},
 				Containers: []*ateapi.Container{
 					{
@@ -53,7 +53,7 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 				Volumes: []*ateletpb.Volume{
 					{
 						Name:       "home",
-						DurableDir: &ateletpb.DurableDirVolumeSource{},
+						DurableDir: &ateletpb.DurableDirVolumeSource{SizeBytes: 64 << 20},
 					},
 				},
 				Containers: []*ateletpb.Container{
@@ -66,6 +66,25 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 						},
 					},
 				},
+			},
+		},
+		{
+			name: "splits the memory limit across DurableDir volumes with no size",
+			template: &ateapi.ActorTemplate{
+				Metadata:  &ateapi.ResourceMetadata{Atespace: "agent-ns", Name: "tmpl1"},
+				Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 1000, MemoryBytes: 512 << 20}},
+				Volumes: []*ateapi.Volume{
+					{Name: "a", DurableDir: &ateapi.DurableDirVolumeSource{}},
+					{Name: "b", DurableDir: &ateapi.DurableDirVolumeSource{}},
+				},
+				Containers: []*ateapi.Container{{Name: "main", Image: "main"}},
+			},
+			want: &ateletpb.WorkloadSpec{
+				Volumes: []*ateletpb.Volume{
+					{Name: "a", DurableDir: &ateletpb.DurableDirVolumeSource{SizeBytes: 256 << 20}},
+					{Name: "b", DurableDir: &ateletpb.DurableDirVolumeSource{SizeBytes: 256 << 20}},
+				},
+				Containers: []*ateletpb.Container{{Name: "main", Image: "main"}},
 			},
 		},
 		{
