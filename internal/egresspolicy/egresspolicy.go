@@ -486,3 +486,39 @@ func ValidateDNSEgressPolicy(mode string) error {
 		return fmt.Errorf("unsupported --dns-egress-policy %q (must be %q)", mode, DNSEgressPolicyEnforceInAtunnel)
 	}
 }
+
+// unsettableHeaders frame, route or upgrade a request, or are hop-by-hop
+// (RFC 9110 section 7.6.1). A set_headers effect must not set them: the
+// gateway would write a value the Actor never sent, into a field that changes
+// how the request is read or where it goes.
+var unsettableHeaders = []string{
+	"connection",
+	"content-length",
+	"expect",
+	"host",
+	"keep-alive",
+	"proxy-connection",
+	"te",
+	"trailer",
+	"transfer-encoding",
+	"upgrade",
+}
+
+// EnvoyHeader reports whether name is one of Envoy's own x-envoy- headers,
+// which the gateway's ext_proc may not mutate.
+func EnvoyHeader(name string) bool {
+	return len(name) >= len("x-envoy-") && strings.EqualFold(name[:len("x-envoy-")], "x-envoy-")
+}
+
+// SettableHeader returns an error when a set_headers effect must not set the
+// header name: a pseudo-header, an x-envoy- header, or one of
+// unsettableHeaders, compared case-insensitively.
+func SettableHeader(name string) error {
+	if name == "" {
+		return errors.New("header name is required")
+	}
+	if strings.HasPrefix(name, ":") || EnvoyHeader(name) || slices.Contains(unsettableHeaders, strings.ToLower(name)) {
+		return fmt.Errorf("header %q frames or routes the request and cannot be set", name)
+	}
+	return nil
+}
