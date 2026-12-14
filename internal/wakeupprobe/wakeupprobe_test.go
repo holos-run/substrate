@@ -270,3 +270,47 @@ func pickFreePort(t *testing.T) int {
 	l.Close()
 	return port
 }
+
+func TestNextInterval(t *testing.T) {
+	tests := []struct {
+		name     string
+		last     time.Duration
+		answered bool
+		want     time.Duration
+	}{
+		{name: "refused stays at the poll interval", last: 500 * time.Millisecond, answered: false, want: PollInterval},
+		{name: "answered doubles", last: 4 * time.Millisecond, answered: true, want: 8 * time.Millisecond},
+		{name: "answered stops at the bound", last: 800 * time.Millisecond, answered: true, want: MaxAnsweredInterval},
+		{name: "answered after zero starts at the poll interval", last: 0, answered: true, want: PollInterval},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := nextInterval(tt.last, tt.answered); got != tt.want {
+				t.Errorf("nextInterval(%v, %v) = %v, want %v", tt.last, tt.answered, got, tt.want)
+			}
+		})
+	}
+}
+
+// A proxy whose backend still boots answers 502 at once. The probe must not
+// poll it every millisecond.
+func TestWait_BacksOffWhileServerAnswers(t *testing.T) {
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	ip, port := splitHostPort(t, srv.URL)
+	probe := &ateworkerpb.WakeupProbe{HttpGet: &ateworkerpb.HttpGetAction{Path: "/", Port: int32(port)}, TimeoutSeconds: 2}
+
+	if err := Wait(context.Background(), "main", probe, ip, nil); err == nil {
+		t.Fatal("Wait returned nil for a server that never answers 200")
+	}
+	// Doubling from 1ms up to 1s takes 11 polls to pass 1s, then one a
+	// second: about 13 in 2s. Without the backoff it is hundreds.
+	if n := requests.Load(); n > 20 {
+		t.Errorf("the probe made %d requests in 2s; want at most 20", n)
+	}
+}
