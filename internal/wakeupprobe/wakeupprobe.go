@@ -19,6 +19,12 @@
 // sub-millisecond poll loop spends almost no time blocked, and once the
 // listen socket is up the next iteration completes the GET on veth-local
 // latency.
+//
+// A server that answers, but not yet with 200, is a different case: a proxy
+// in front of a backend that is still booting answers every request with a
+// 502 at once. Polling it every millisecond takes CPU from the backend it
+// waits for and floods the proxy's access log, so the poll backs off while
+// the server answers, up to MaxAnsweredInterval.
 package wakeupprobe
 
 import (
@@ -44,6 +50,10 @@ const (
 	RequestTimeout   = 250 * time.Millisecond
 	PollInterval     = 1 * time.Millisecond
 	maxIdleConnsHost = 1
+
+	// MaxAnsweredInterval bounds the backoff between polls while the
+	// server answers with a status other than 200.
+	MaxAnsweredInterval = 1 * time.Second
 )
 
 // DialFunc reaches the actor, which lives in its own network namespace and is
@@ -107,6 +117,7 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 	start := time.Now()
 	deadline := start.Add(timeout)
 	attempts := 0
+	interval := PollInterval
 	var lastErr error
 	for {
 		if err := ctx.Err(); err != nil {
@@ -119,7 +130,7 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 		}
 
 		attempts++
-		ok, err := tryOnce(ctx, client, url)
+		ok, answered, err := tryOnce(ctx, client, url)
 		if err != nil {
 			lastErr = err
 		}
@@ -136,9 +147,13 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 		// detection delay; pre-readiness, each attempt also blocks for
 		// tens of µs in the kernel waiting for the RST, so the actual
 		// per-iteration period is somewhat longer than the sleep alone.
+		// While the server answers with another status, the interval
+		// doubles up to MaxAnsweredInterval; a refused connection goes
+		// back to PollInterval.
+		interval = nextInterval(interval, answered)
 		select {
 		case <-ctx.Done():
-		case <-time.After(PollInterval):
+		case <-time.After(interval):
 		}
 	}
 }
@@ -151,22 +166,34 @@ func pollTimeout(probe *ateworkerpb.WakeupProbe) (time.Duration, error) {
 	return time.Duration(s) * time.Second, nil
 }
 
-func tryOnce(ctx context.Context, client *http.Client, url string) (bool, error) {
+// nextInterval is the wait before the next poll: PollInterval while the
+// server does not answer, and twice the last wait, at most
+// MaxAnsweredInterval, while it answers with a status other than 200.
+func nextInterval(last time.Duration, answered bool) time.Duration {
+	if !answered {
+		return PollInterval
+	}
+	return min(max(2*last, PollInterval), MaxAnsweredInterval)
+}
+
+// tryOnce makes one GET. ok reports a 200; answered reports that the server
+// sent a response, whatever its status.
+func tryOnce(ctx context.Context, client *http.Client, url string) (ok, answered bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	// Drain so the connection can be reused by the keep-alive pool.
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return false, true, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return true, nil
+	return true, true, nil
 }
 
 // URL builds the probe endpoint URL. Exported so callers and tests can
