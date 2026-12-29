@@ -403,3 +403,69 @@ func TestDrainMarkerLifecycle(t *testing.T) {
 		t.Fatalf("stale marker not removed: %v", err)
 	}
 }
+
+// TestEnvoyDrainerRestartIfDraining asserts that a starting router tells Envoy
+// to quit only when an earlier drain left it draining.
+func TestEnvoyDrainerRestartIfDraining(t *testing.T) {
+	tests := []struct {
+		name string
+		// ready holds the successive /ready bodies; "" hangs up unanswered.
+		ready      []string
+		quitStatus int
+		wantQuits  int
+	}{
+		{name: "draining", ready: []string{"DRAINING\n"}, quitStatus: http.StatusOK, wantQuits: 1},
+		{name: "live", ready: []string{"LIVE\n"}},
+		{name: "initializing", ready: []string{"INITIALIZING\n"}},
+		{name: "draining after a failed check", ready: []string{"", "DRAINING\n"}, quitStatus: http.StatusOK, wantQuits: 1},
+		{name: "quit refused", ready: []string{"DRAINING\n"}, quitStatus: http.StatusForbidden, wantQuits: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var checks, quits atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
+				i := min(int(checks.Add(1)), len(tt.ready)) - 1
+				if tt.ready[i] == "" {
+					panic(http.ErrAbortHandler)
+				}
+				if tt.ready[i] != "LIVE\n" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				w.Write([]byte(tt.ready[i]))
+			})
+			mux.HandleFunc("POST /quitquitquit", func(w http.ResponseWriter, _ *http.Request) {
+				quits.Add(1)
+				w.WriteHeader(tt.quitStatus)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			d := newEnvoyDrainer(strings.TrimPrefix(srv.URL, "http://"))
+			d.pollInterval = 5 * time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			d.restartIfDraining(ctx)
+			if ctx.Err() != nil {
+				t.Fatal("restartIfDraining did not return")
+			}
+			if got := int(quits.Load()); got != tt.wantQuits {
+				t.Errorf("quit calls = %d, want %d", got, tt.wantQuits)
+			}
+		})
+	}
+}
+
+// A router that starts before Envoy finds nothing listening, and must not wait.
+func TestEnvoyDrainerRestartIfDrainingWithoutEnvoy(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	newEnvoyDrainer(addr).restartIfDraining(ctx)
+	if ctx.Err() != nil {
+		t.Fatal("restartIfDraining kept waiting for an Envoy that is not running")
+	}
+}

@@ -17,11 +17,14 @@ package router
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -79,6 +82,87 @@ func (d *envoyDrainer) Drain(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// restartIfDraining stops an Envoy that an earlier run of this container left
+// draining, so that the kubelet starts a fresh one. The kubelet can restart
+// the router's container alone, for a failed liveness probe, and it sends the
+// same SIGTERM as for the end of the pod. The drain sequence then runs, but
+// Envoy lives on: its listeners are closed and /ready answers 503. No admin
+// call undoes that, so without this the pod never becomes ready again.
+//
+// Call it at startup, with a ctx that ends when this process begins its own
+// drain. It retries until Envoy says which state it is in, since the restart
+// often comes from a node under load. A refused connection means that Envoy is
+// not running, and an Envoy that starts later is not draining.
+func (d *envoyDrainer) restartIfDraining(ctx context.Context) {
+	ticker := time.NewTicker(d.pollInterval)
+	defer ticker.Stop()
+	for {
+		draining, err := d.draining(ctx)
+		if err == nil && !draining {
+			return
+		}
+		if err == nil {
+			err = d.quit(ctx)
+			if err == nil {
+				slog.WarnContext(ctx, "Envoy was still draining after a restart of the router; told it to quit so that it starts fresh")
+				return
+			}
+			if errors.Is(err, errQuitRefused) {
+				slog.ErrorContext(ctx, "Envoy is draining and refuses to quit; the pod stays unready until it is replaced", slog.Any("err", err))
+				return
+			}
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) || ctx.Err() != nil {
+			return
+		}
+		slog.WarnContext(ctx, "Could not check Envoy for an earlier drain; trying again", slog.Any("err", err))
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// draining reports whether Envoy's /ready names the DRAINING state. Any other
+// state, such as INITIALIZING, also answers 503, so the status is not enough.
+func (d *envoyDrainer) draining(ctx context.Context) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+d.adminAddr+"/ready", nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(body)) == "DRAINING", nil
+}
+
+// errQuitRefused reports an admin interface that answered /quitquitquit with
+// an error, such as the egress gateway's, whose allow_paths leaves it out.
+var errQuitRefused = errors.New("admin interface refused /quitquitquit")
+
+func (d *envoyDrainer) quit(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+d.adminAddr+"/quitquitquit", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("%w: status %d", errQuitRefused, resp.StatusCode)
+	}
+	return nil
 }
 
 // adminGone disambiguates an admin-call failure: a request failing because

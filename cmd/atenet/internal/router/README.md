@@ -23,6 +23,10 @@ Router has several responsibilities:
   server so parked requests finish normally (`--drain-timeout`, derived from
   the parking budget), then writes a drain-complete marker that releases the
   dataplane container's `preStop` hook. See `drain.go` and `envoydrain.go`.
+* Recovers when only its own container restarts, such as for a failed liveness
+  probe: the drain above leaves Envoy draining, so at startup the router tells
+  a draining Envoy to quit, and the kubelet starts a fresh one. The egress
+  gateway's admin allowlist refuses that call; its router has no liveness probe.
 * Authenticates actor identity on egress: on every CONNECT, the egress
   gateway's ext_proc handler re-verifies the actor's client certificate against
   the actor-identity CA, reads the actor from its SPIFFE URI SAN, and checks

@@ -390,7 +390,11 @@ func (s *RouterServer) Run(ctx context.Context) error {
 	// wired and the sequence proceeds straight to the ext_proc drain.
 	var dataplane dataplaneDrainer
 	if s.cfg.atenetRouter() == atenetRouterEnvoy {
-		dataplane = newEnvoyDrainer(s.cfg.EnvoyAdminAddr)
+		drainer := newEnvoyDrainer(s.cfg.EnvoyAdminAddr)
+		// Bounded by shutdownCtx, so it never takes this process's own drain
+		// for one that an earlier run left behind.
+		go drainer.restartIfDraining(shutdownCtx)
+		dataplane = drainer
 	}
 	abandonDrain := make(chan struct{})
 	drainDone := drainOnShutdown(shutdownCtx, drainParams{
